@@ -9,6 +9,9 @@ from .hardware_medoids import service as model_service
 from .kit_evaluation import service as calibration_service
 from .retail_mix import service as monitor_service
 from .bench_recount import service as dispatch_service
+from .bench_recount.retest import (DEFAULT_RETEST_QUOTA, RetestCandidate, RetestItem, RetestQuote,
+                                   plan_retest_orders, retest_evidence)
+from .kit_vectors.contracts import RAW_KEYS
 from .seal_certificate import service as audit_service
 from .scan_cutoffs import contracts as window_contract
 
@@ -81,7 +84,55 @@ def replay_metrics(report):
     return result
 
 
-def execute(documents, capacity=12, mode='balanced', *, as_of=96):
+def retest_items(vector):
+    """一张已派箱上可选的复测项目；缺测量测不参与复测试算。"""
+    from .kit_vectors.interventions import propose_bench_recount
+    from .kit_vectors.joint import options
+
+    absent = set(vector.missing)
+    found = []
+    for proposal in propose_bench_recount(vector.input_values, vector.missing):
+        if proposal.field in absent:
+            continue
+        found.append(RetestItem(proposal.name, ((proposal.field, proposal.before, proposal.after),), proposal.work))
+    for action in options(vector.input_values, vector.missing):
+        changes = tuple((field, before, after) for field, (before, after) in action.changes.items())
+        if any(field in absent for field, _, _ in changes):
+            continue
+        found.append(RetestItem(action.case, changes, action.work_units))
+    unique = []
+    for item in found:
+        if item not in unique:
+            unique.append(item)
+    return tuple(unique)
+
+
+def retest_quotes(kernel, reference, anchor, vectors, cohorts):
+    """用本班冻结的聚类、特征包络和校准给置换读数试算出风险。
+
+    超出训练包络、未知作业区或校准不足的组合标为训练范围之外，转人工核对。
+    """
+    def evaluate(key, changes):
+        vector = vectors[key]
+        values = list(vector.input_values)
+        for field, after in changes:
+            values[RAW_KEYS.index(field)] = after
+        readings = tuple(values)
+        try:
+            normalized, factors, flags = feature_service.numeric_fields(readings, reference)
+        except ValueError:
+            # 置换后无法按训练尺度换算，按训练范围之外处理，转人工核对。
+            return RetestQuote(1.0, (), (), False, True)
+        alternative = replace(vector, values=normalized, factors=factors, input_values=readings, excursions=flags)
+        prediction = model_service.predict_one(kernel, alternative)
+        assessed = calibration_service.check_point(prediction, anchor)
+        rules = tuple(notice.rule_id for notice in dispatch_service.signals(readings, assessed.estimate))
+        outside = vector.cohort not in cohorts
+        return RetestQuote(assessed.estimate, flags, rules, assessed.uncertain, outside)
+    return evaluate
+
+
+def execute(documents, capacity=12, mode='balanced', *, as_of=96, retest_quota=DEFAULT_RETEST_QUOTA):
     if type(as_of) is not int or not 91 <= as_of <= 3650:
         raise ValueError('截止日须为第 91 日至第 3650 日之间的整数')
     if not isinstance(documents, (list, tuple)) or not 1 <= len(documents) <= 2500:
@@ -135,6 +186,22 @@ def execute(documents, capacity=12, mode='balanced', *, as_of=96):
     ]
     details[6]['operating_rows'] = operating_rows
     details[6]['operating_title'] = '封箱差分簿'
+
+    # 复测工单：只对已派箱试算，复测额度单独对账，不改动上面的原派单。
+    known_cohorts = frozenset(item.cohort for item in features.train)
+    retest_candidates = [
+        RetestCandidate(job.key, job.cohort, job.estimate, retest_items(vectors[job.key]), job.rule_hits)
+        for job in allocation.jobs if job.state == '已分派'
+    ]
+    retest_plan = plan_retest_orders(retest_candidates, retest_quota,
+                                     retest_quotes(kernel, state, fitted_calibration, vectors, known_cohorts))
+    retest_rows = retest_evidence(retest_plan)
+    details[6]['retest_rows'] = retest_rows
+    details[6]['retest_title'] = '复测工单'
+    order_items = {order['关联单据']: order for order in retest_rows['工单']}
+    for row in row_list:
+        if row['key'] in order_items:
+            row['retest'] = order_items[row['key']]
     points = [{'label': row['key'], 'value': row['estimate'], 'state': row['state'], 'zone': row['zone'],
                'upper': row['interval'], 'cost': row['cost']} for row in sorted(row_list, key=lambda row: row['key'])]
     def estimate(vector):
@@ -148,7 +215,8 @@ def execute(documents, capacity=12, mode='balanced', *, as_of=96):
         row['joint_experiments'] = feature_service.render_joint_experiments(current,state,estimate)
     details[7]['records'].extend(audit_service.site_checklist(row_list))
     details[7]['records'].extend(audit_service.intervention_summary(row_list))
-    overview_report = {'capacity' : capacity, 'mode': mode, 'as_of': as_of, 'sample_hash': closed.batch_hash,
+    overview_report = {'capacity' : capacity, 'mode': mode, 'as_of': as_of, 'retest_quota': retest_quota,
+              'retest_stamp': retest_plan.stamp, 'sample_hash': closed.batch_hash,
               'policy_hash': closed.policy_hash, 'feature_stamp': state.fingerprint,
               'model': kernel.name, 'run_id': closed.stamp, 'object_name': DISPLAY['object_name'],
               'unit': DISPLAY['unit'], 'sections': details, 'flow_counts': list(states.items()),
@@ -161,6 +229,6 @@ def execute(documents, capacity=12, mode='balanced', *, as_of=96):
     return overview_report
 
 
-def preview(capacity=12, mode='balanced'):
+def preview(capacity=12, mode='balanced', retest_quota=DEFAULT_RETEST_QUOTA):
     fixture = open_fixture()
-    return execute(fixture['records'], capacity, mode, as_of=fixture['as_of'])
+    return execute(fixture['records'], capacity, mode, as_of=fixture['as_of'], retest_quota=retest_quota)

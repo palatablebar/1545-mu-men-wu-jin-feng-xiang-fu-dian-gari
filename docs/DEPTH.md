@@ -15,6 +15,7 @@ AI/ML · 传统ML · 中型
 | M5 | 箱型实绩 | 回放误差及可信区间 | `src/hingepack/kit_evaluation/service.py` | `tests/test_kit_evaluation.py` |
 | M6 | 货型差异 | 差异定位和外推审查 | `src/hingepack/retail_mix/service.py` | `tests/test_retail_mix.py` |
 | M7 | 封箱复点 | 硬规则与额度分配 | `src/hingepack/bench_recount/service.py` | `tests/test_bench_recount.py` |
+| M7b | 复测工单 | 合做组合、复点线、复测额度 | `src/hingepack/bench_recount/retest.py` | `tests/test_retest.py` |
 | M8 | 封签记录 | 单据及额度证据 | `src/hingepack/seal_certificate/service.py` | `tests/test_seal_certificate.py` |
 
 ## 深度登记
@@ -30,3 +31,7 @@ AI/ML · 传统ML · 中型
 | TRAP-44 | 校准样本不足 | 分派前转人工判读并保留原因 | `src/hingepack/kit_evaluation/service.py` | `tests/test_kit_evaluation.py::test_empty_calibration_requires_review` |
 | TRAP-53 | 单条推断与混批 | 复用冻结参数，各条估计完全一致 | `src/hingepack/hardware_medoids/service.py` | `tests/test_hardware_medoids.py::test_input_batch_invariance` |
 | TRAP-54 | 特征版本与模型不配对 | 拒绝继续推断并要求重拟合 | `src/hingepack/hardware_medoids/service.py` | `tests/test_hardware_medoids.py::test_mismatched_model_input_version_fails` |
+| TRAP-61 | 同一读数给出不同估值 | 不同估值的项目不合做，读数一致的才合并成一张工单 | `src/hingepack/bench_recount/retest.py` | `tests/test_retest.py::test_same_reading_with_different_estimate_cannot_be_combined` |
+| TRAP-62 | 单箱降分最大但占多个工位 | 先让更多箱达标，再比总降分 | `src/hingepack/bench_recount/retest.py` | `tests/test_retest.py::test_more_boxes_below_line_beats_one_large_reduction` |
+| TRAP-63 | 组合读数越出训练范围 | 转人工核对并保留原因码，不排工单 | `src/hingepack/bench_recount/retest.py` | `tests/test_retest.py::test_out_of_training_combo_is_sent_to_manual_review` |
+| TRAP-64 | 复测额度与派单额度混算 | 复测额度单独对账，试算不改原派单 | `src/hingepack/bench_recount/retest.py` | `tests/test_retest.py::test_trial_does_not_rewrite_original_dispatch` |

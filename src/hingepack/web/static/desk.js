@@ -98,6 +98,32 @@ function renderMeasurements(card, row) {
     }
 }
 
+function renderRetest(card, panel) {
+    const rows = panel.retest_rows;
+    if (!rows) return;
+    const summary = node('dl',undefined,'record-fields');
+    for (const [name,value] of Object.entries(rows['对账'].reduce((seen,line) => ({...seen,[line['核对项']]:line['数量']}),{}))) {
+        summary.append(node('dt',name),node('dd',value));
+    }
+    card.append(node('h3',`${panel.retest_title} · 复点线 ${format.format(rows['复点线'])}`,'inner-heading'),summary);
+    if (rows['工单'].length) {
+        const orders = rows['工单'].map(order => ({
+            工单号:order['工单号'],关联单据:order['关联单据'],所选项目:order['所选项目'],
+            原风险:order['原风险'],复测风险:order['复测风险'],降分:order['降分'],
+            占工位:order['占工位'],剩余工位:order['剩余工位']}));
+        showTables(card,orders,{linkKey:'关联单据',choose: record => {
+            const ticket = ledger.rows.find(item => item.key === record['关联单据']);
+            if (ticket) inspect(ticket);
+        }});
+    }
+    for (const [title,key] of [['转人工核对','人工核对'],['越界组合','越界组合'],['候补','候补'],['待复测','待复测']]) {
+        if (rows[key].length) {
+            card.append(node('h3',title,'inner-heading'));
+            showTables(card,rows[key]);
+        }
+    }
+}
+
 function showDetail() {
     const card = byId('detail-content');
     card.replaceChildren();
@@ -115,6 +141,10 @@ function showDetail() {
             showTables(card,fieldNotes);
         }
         renderMeasurements(card,currentItem);
+        if (currentItem.retest) {
+            card.append(node('h3','复测工单','inner-heading'));
+            showTables(card,[currentItem.retest]);
+        }
         return;
     }
     const panel = ledger.sections[focus];
@@ -130,6 +160,7 @@ function showDetail() {
         card.append(plan);
     }
     showTables(card,panel.records);
+    if (panel.retest_rows) renderRetest(card,panel);
     if (panel.errors.length > 0) {
         const rejected = node('details',undefined,'rejected');
         rejected.append(node('summary',`隔离 ${panel.errors.length} 条`));
@@ -162,6 +193,7 @@ function redraw(data) {
     byId('stamp').textContent = data.run_id;
     byId('capacity').value = data.capacity;
     byId('mode').value = data.mode;
+    byId('retest-quota').value = data.sections[6].retest_rows['复测额度'];
     byId('kpis').replaceChildren(...data.metrics.map(item => {
         const result = node('div',undefined,'kpi');
         result.append(node('dt',item.label),node('dd',item.value));
@@ -208,7 +240,8 @@ byId('scenario').addEventListener('submit',async (event) => {
     submit.disabled = true;
     appendStatus('正在复算');
     try {
-        const data = {capacity:byId('capacity').valueAsNumber,strategy:byId('mode').value};
+        const data = {capacity:byId('capacity').valueAsNumber,strategy:byId('mode').value,
+            retest_quota:byId('retest-quota').valueAsNumber};
         const result = await requestResult('/run',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...currentBatch,...data})});
         redraw(result);
         appendStatus('处置方案已更新');
@@ -242,7 +275,8 @@ byId('batch-file').addEventListener('change',async (event) => {
         const incoming = JSON.parse(await file.text());
         if (!incoming || !Array.isArray(incoming.records)) throw new Error('文件须包含 records 数组');
         const custom = {records:incoming.records,as_of:incoming.as_of ?? 96};
-        const setting = {capacity:ledger?.capacity ?? 12,strategy:ledger?.mode ?? 'balanced'};
+        const setting = {capacity:ledger?.capacity ?? 12,strategy:ledger?.mode ?? 'balanced',
+            retest_quota:byId('retest-quota').valueAsNumber};
         const data = await requestResult('/run',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...custom,...setting})});
         currentBatch = custom;
         byId('source-label').textContent = file.name;

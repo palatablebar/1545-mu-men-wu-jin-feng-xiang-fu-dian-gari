@@ -1,6 +1,6 @@
 # 木门五金封箱复点
 
-成品库装箱复核员用这套工作台处理木门配件扫箱聚类与复点排单。进入工作台可调整本班复核额度，查看每张门套箱的预测、命中规则和处置，导出单班可复算记录。
+成品库装箱复核员用这套工作台处理木门配件扫箱聚类与复点排单。进入工作台可调整本班复核额度和复测额度，查看每张门套箱的预测、命中规则和处置，导出单班可复算记录。复测工单只对已派箱试算，复测额度单独对账，不改动原派单。
 
 ## 本地运行
 
@@ -11,7 +11,7 @@ docker compose up -d --build
 访问 `http://127.0.0.1:18644`。样例是可复算的模拟班次，涵盖正常历史、较迟回执、最新冲突版、缺测单和临时分区。
 
 ```sh
-docker compose exec -T app python -m hingepack.entry evaluate --capacity 8 --strategy focus
+docker compose exec -T app python -m hingepack.entry evaluate --capacity 8 --retest-quota 4 --strategy focus
 docker compose exec -T app pytest -q
 docker compose down --remove-orphans
 ```

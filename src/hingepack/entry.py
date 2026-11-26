@@ -6,6 +6,7 @@ from flask import Blueprint, Flask, current_app, request, render_template
 from werkzeug.exceptions import BadRequest, RequestEntityTooLarge, UnsupportedMediaType
 
 from .pipeline import DISPLAY, MODULES, execute, open_fixture, preview
+from .bench_recount.retest import DEFAULT_RETEST_QUOTA
 
 routes = Blueprint('hingepack', __name__)
 CACHE = lru_cache(maxsize=10)(preview)
@@ -21,6 +22,12 @@ def seating(quantity, mode):
     if mode not in ('balanced','focus'):
         raise ValueError('派单模式不可用')
     return quantity,mode
+
+
+def retest_seating(quantity):
+    if type(quantity) is not int or not 0 <= quantity <= 60:
+        raise ValueError('复测额度限 0 至 60 的整数')
+    return quantity
 
 
 @routes.route('/')
@@ -47,15 +54,16 @@ def run_case():
     if not isinstance(request_data,dict):
         return failure('请求体应为 JSON 对象')
     fields=set(request_data)
-    if fields-{'capacity','strategy','records','as_of'}:
+    if fields-{'capacity','strategy','records','as_of','retest_quota'}:
         return failure('包含不支持的字段')
     try:
         stock,method=seating(request_data.get('capacity',12),request_data.get('strategy','balanced'))
+        quota=retest_seating(request_data.get('retest_quota',DEFAULT_RETEST_QUOTA))
         if 'records' in fields:
-            return execute(request_data['records'],stock,method,as_of=request_data.get('as_of',96))
+            return execute(request_data['records'],stock,method,as_of=request_data.get('as_of',96),retest_quota=quota)
         if 'as_of' in fields:
             raise ValueError('调整截止日时需一并提交单据')
-        return CACHE(stock,method)
+        return CACHE(stock,method,quota)
     except ValueError as invalid:
         return failure(str(invalid))
 
@@ -69,7 +77,10 @@ def phase(stage):
         number=request.args.get('capacity','12')
         if not number.isascii() or not number.isdecimal() or len(number)>2:
             raise ValueError('复核额度写法不正确')
-        result=CACHE(*seating(int(number),request.args.get('strategy','balanced')))
+        quota=request.args.get('retest_quota',str(DEFAULT_RETEST_QUOTA))
+        if not quota.isascii() or not quota.isdecimal() or len(quota)>2:
+            raise ValueError('复测额度写法不正确')
+        result=CACHE(*seating(int(number),request.args.get('strategy','balanced')),retest_seating(int(quota)))
     except ValueError as invalid:
         return failure(str(invalid))
     return dict(result['sections'][known[stage]],run_id=result['run_id'])
@@ -95,6 +106,7 @@ def main():
     local=commands.add_parser('evaluate')
     local.add_argument('--capacity',type=int,default=12)
     local.add_argument('--strategy',choices=('balanced','focus'),default='balanced')
+    local.add_argument('--retest-quota',type=int,default=DEFAULT_RETEST_QUOTA)
     local.add_argument('--input',type=Path)
     local.add_argument('--output',type=Path)
     action=parser.parse_args()
@@ -105,11 +117,12 @@ def main():
     else:
         try:
             limits=seating(action.capacity,action.strategy)
+            quota=retest_seating(action.retest_quota)
             if action.input is not None:
                 batch=open_fixture(action.input)
-                result=execute(batch['records'],*limits,as_of=batch.get('as_of',96))
+                result=execute(batch['records'],*limits,as_of=batch.get('as_of',96),retest_quota=quota)
             else:
-                result=CACHE(*limits)
+                result=CACHE(*limits,quota)
             text=json.dumps(result,ensure_ascii=False,allow_nan=False,indent=2)+'\n'
             if action.output is not None:
                 action.output.write_text(text,encoding='utf-8')
